@@ -222,6 +222,13 @@
   editWebhookModal.addEventListener('click', (e) => {
     if (e.target === editWebhookModal) closeEditWebhook();
   });
+  saveEditWebhookBtn.addEventListener('click', () => {
+    if (typeof editWebhookForm.requestSubmit === 'function') {
+      editWebhookForm.requestSubmit();
+    } else {
+      editWebhookForm.dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+    }
+  });
 
   editWebhookForm.addEventListener('submit', async (e) => {
     e.preventDefault();

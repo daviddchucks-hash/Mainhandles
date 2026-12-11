@@ -3,10 +3,20 @@ const { db } = require('../config/firebase');
 const { requireAuth } = require('../middleware/auth');
 const { isNonEmptyString } = require('../utils/validate');
 
+const { getConfiguredFields } = require('../utils/submissions');
+
 const router = express.Router();
 router.use(requireAuth);
 
 const FIELD_TYPES = new Set(['text', 'email', 'tel', 'number', 'date', 'time', 'textarea', 'select', 'checkbox']);
+
+function serializeForm(id, form) {
+  return {
+    id,
+    ...form,
+    fields: getConfiguredFields(form && form.fields)
+  };
+}
 
 function validateFields(fields) {
   if (!Array.isArray(fields) || fields.length === 0 || fields.length > 40) {
@@ -66,9 +76,9 @@ router.get('/', async (req, res, next) => {
     const { websiteId } = req.query;
     const snap = await db.ref('forms').orderByChild('userId').equalTo(req.userId).get();
     let forms = [];
-    snap.forEach((child) => forms.push({ id: child.key, ...child.val() }));
+    snap.forEach((child) => forms.push(serializeForm(child.key, child.val())));
     if (websiteId) forms = forms.filter((f) => f.websiteId === websiteId);
-    forms.sort((a, b) => b.createdAt - a.createdAt);
+    forms.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
     res.json({ forms });
   } catch (err) {
     next(err);
@@ -110,7 +120,7 @@ router.post('/', async (req, res, next) => {
 router.get('/:id', async (req, res, next) => {
   try {
     const form = await getOwnedForm(req.userId, req.params.id);
-    res.json({ form: { id: req.params.id, ...form } });
+    res.json({ form: serializeForm(req.params.id, form) });
   } catch (err) {
     next(err);
   }
@@ -141,7 +151,7 @@ router.patch('/:id', async (req, res, next) => {
 
     await db.ref(`forms/${req.params.id}`).update(updates);
     const snap = await db.ref(`forms/${req.params.id}`).get();
-    res.json({ form: { id: req.params.id, ...snap.val() } });
+    res.json({ form: serializeForm(req.params.id, snap.val()) });
   } catch (err) {
     next(err);
   }

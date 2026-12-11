@@ -11,6 +11,7 @@
   const modal = document.getElementById('formModal');
   const modalTitle = document.getElementById('modalTitle');
   const modalError = document.getElementById('modalError');
+  const formEl = document.getElementById('formForm');
   const formIdInput = document.getElementById('formId');
   const formWebsiteSelect = document.getElementById('formWebsite');
   const formNameInput = document.getElementById('formName');
@@ -27,6 +28,23 @@
   let formsById = {};
   let filterInitialized = false;
   const FIELD_TYPES = ['text', 'email', 'tel', 'number', 'date', 'time', 'textarea', 'select', 'checkbox'];
+
+  function normalizeFormFields(fields) {
+    if (Array.isArray(fields)) return fields.filter(Boolean);
+    if (fields && typeof fields === 'object') return Object.values(fields).filter(Boolean);
+    return [];
+  }
+
+  function syncUrlFilter(websiteId) {
+    try {
+      const nextUrl = new URL(window.location.href);
+      if (websiteId) nextUrl.searchParams.set('websiteId', websiteId);
+      else nextUrl.searchParams.delete('websiteId');
+      window.history.replaceState({}, '', nextUrl.toString());
+    } catch {
+      // ignore if history API is unavailable
+    }
+  }
 
   function fieldRowHtml(field) {
     const rowId = `fr${++fieldRowCount}`;
@@ -68,7 +86,7 @@
     formIdInput.value = '';
     formNameInput.value = '';
 
-    formWebsiteSelect.innerHTML = websites.map((w) => `<option value="${w.id}">${escapeHtml(w.name)}</option>`).join('');
+    formWebsiteSelect.innerHTML = websites.map((w) => `<option value="${escapeHtml(w.id)}">${escapeHtml(w.name)}</option>`).join('');
 
     if (mode === 'edit' && formData) {
       modalTitle.textContent = 'Edit form';
@@ -76,7 +94,12 @@
       formWebsiteSelect.value = formData.websiteId;
       formWebsiteSelect.disabled = true;
       formNameInput.value = formData.name;
-      formData.fields.forEach((f) => addFieldRow(f));
+      const fields = normalizeFormFields(formData.fields);
+      if (fields.length) {
+        fields.forEach((f) => addFieldRow(f));
+      } else {
+        addFieldRow({ name: 'name', label: 'Name', type: 'text', required: true });
+      }
     } else {
       modalTitle.textContent = 'Add form';
       formWebsiteSelect.disabled = false;
@@ -104,7 +127,7 @@
   document.getElementById('cancelModalBtn').addEventListener('click', closeModal);
   modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
 
-  saveBtn.addEventListener('click', async () => {
+  async function saveForm() {
     modalError.classList.remove('is-visible');
     const name = formNameInput.value.trim();
     const websiteId = formWebsiteSelect.value;
@@ -129,17 +152,26 @@
       } else {
         await Api.createForm({ websiteId, name, fields });
         showToast('Form created', 'success');
+        websiteFilter.value = '';
+        syncUrlFilter('');
       }
-      websiteFilter.value = '';
       closeModal();
-      loadForms();
+      await loadForms();
     } catch (err) {
       showFormError(err.message);
     } finally {
       saveBtn.disabled = false;
       saveBtn.textContent = 'Save form';
     }
-  });
+  }
+
+  saveBtn.addEventListener('click', saveForm);
+  if (formEl) {
+    formEl.addEventListener('submit', (e) => {
+      e.preventDefault();
+      saveForm();
+    });
+  }
 
   function showFormError(msg) {
     modalError.textContent = msg;
@@ -210,14 +242,15 @@
       return;
     }
 
-    // The website ID makes the script URL unique per website. It also gives
-    // us a stable cache key when the same website has multiple forms.
-    const scriptUrl = `https://mainhandles.onrender.com/forms.js?websiteId=${encodeURIComponent(form.websiteId)}`;
+    const backendOrigin = (typeof API_BASE_URL === 'string' && API_BASE_URL)
+      ? API_BASE_URL
+      : window.location.origin;
+    const scriptUrl = `${backendOrigin}/forms.js?websiteId=${encodeURIComponent(form.websiteId)}`;
     const scriptTag = `<script src="${htmlAttribute(scriptUrl)}"><\/script>`;
     const formTag = `data-handles-form="${formId}"`;
     document.getElementById('scriptSnippet').textContent = scriptTag;
     document.getElementById('formSnippet').textContent = formTag;
-    const fields = (form.fields || []).map(inputSnippet).join('\n\n');
+    const fields = normalizeFormFields(form.fields).map(inputSnippet).join('\n\n');
     document.getElementById('fullSnippet').textContent =
 `${scriptTag}
 
@@ -242,18 +275,48 @@ ${fields}
     });
   });
 
-  websiteFilter.addEventListener('change', () => loadForms());
+  websiteFilter.addEventListener('change', () => {
+    syncUrlFilter(websiteFilter.value);
+    loadForms();
+  });
+
+  wrap.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const action = btn.getAttribute('data-action');
+    const id = btn.getAttribute('data-id');
+    if (action === 'clear-filter') {
+      websiteFilter.value = '';
+      syncUrlFilter('');
+      loadForms();
+      return;
+    }
+    if (action === 'open-create') {
+      document.getElementById('openCreateBtn').click();
+      return;
+    }
+    const form = formsById[id];
+    if (!form) return;
+    if (action === 'snippet') showSnippet(id);
+    else if (action === 'edit') editForm(id);
+    else if (action === 'toggle') toggleForm(id, form.enabled === false);
+    else if (action === 'delete') deleteForm(id, form.name);
+  });
 
   async function loadForms() {
     try {
-      const [{ websites: sites }, { forms }] = await Promise.all([Api.listWebsites(), Api.listForms()]);
+      const [{ websites: sites }, { forms: rawForms }] = await Promise.all([Api.listWebsites(), Api.listForms()]);
       websites = sites;
+      const forms = (rawForms || []).map((f) => ({
+        ...f,
+        fields: normalizeFormFields(f.fields)
+      }));
       formsById = Object.fromEntries(forms.map((form) => [form.id, form]));
 
       const currentSelectedWebsite = filterInitialized ? websiteFilter.value : (initialWebsiteId || websiteFilter.value);
       filterInitialized = true;
       websiteFilter.innerHTML = '<option value="">All websites</option>' +
-        websites.map((w) => `<option value="${w.id}">${escapeHtml(w.name)}</option>`).join('');
+        websites.map((w) => `<option value="${escapeHtml(w.id)}">${escapeHtml(w.name)}</option>`).join('');
       if (currentSelectedWebsite && websites.some((w) => w.id === currentSelectedWebsite)) {
         websiteFilter.value = currentSelectedWebsite;
       } else {
@@ -282,10 +345,10 @@ ${fields}
             <div class="empty-state">
               <div class="icon">▤</div>
               <h3>No forms for ${escapeHtml(selectedSiteName)}</h3>
-              <p>There are no forms for this website. You can create one or view all forms across all websites.</p>
+              <p>There are no forms for this website${forms.length ? ` (${forms.length} total across other websites)` : ''}. You can create one or view all forms across all websites.</p>
               <div style="margin-top:12px; display:flex; gap:8px; justify-content:center;">
-                <button class="btn btn-primary" onclick="document.getElementById('openCreateBtn').click()">+ Add form</button>
-                <button class="btn btn-secondary" onclick="document.getElementById('websiteFilter').value=''; document.getElementById('websiteFilter').dispatchEvent(new Event('change'));">Show all forms</button>
+                <button class="btn btn-primary" data-action="open-create">+ Add form</button>
+                <button class="btn btn-secondary" data-action="clear-filter">Show all forms</button>
               </div>
             </div>`;
         } else {
@@ -294,27 +357,38 @@ ${fields}
               <div class="icon">▤</div>
               <h3>No forms yet</h3>
               <p>Create a form to get its integration snippet.</p>
-              <button class="btn btn-primary" onclick="document.getElementById('openCreateBtn').click()">+ Add form</button>
+              <button class="btn btn-primary" data-action="open-create">+ Add form</button>
             </div>`;
         }
         return;
       }
 
-      wrap.innerHTML = filtered.map((f) => `
-        <div class="list-row">
-          <div class="list-row-main">
-            <h3>${escapeHtml(f.name)} ${f.enabled ? '<span class="badge badge-success">Enabled</span>' : '<span class="badge badge-muted">Disabled</span>'}</h3>
-            <div class="meta">${escapeHtml(websiteNames[f.websiteId] || 'Unknown site')} · ${f.fields.length} field${f.fields.length === 1 ? '' : 's'} · created ${timeAgo(f.createdAt)}</div>
+      const filterBanner = activeFilter && forms.length > filtered.length
+        ? `<div class="list-row" style="background:#fafaff;">
+            <div class="list-row-main"><div class="meta">Showing ${filtered.length} of ${forms.length} forms (filtered by ${escapeHtml(websiteNames[activeFilter] || 'website')})</div></div>
+            <div class="list-row-actions"><button class="btn btn-ghost btn-sm" data-action="clear-filter">Show all forms</button></div>
+          </div>`
+        : '';
+
+      wrap.innerHTML = filterBanner + filtered.map((f) => {
+        const isEnabled = f.enabled !== false;
+        const fieldCount = f.fields.length;
+        return `
+          <div class="list-row">
+            <div class="list-row-main">
+              <h3>${escapeHtml(f.name)} ${isEnabled ? '<span class="badge badge-success">Enabled</span>' : '<span class="badge badge-muted">Disabled</span>'}</h3>
+              <div class="meta">${escapeHtml(websiteNames[f.websiteId] || 'Unknown site')} · ${fieldCount} field${fieldCount === 1 ? '' : 's'} · created ${timeAgo(f.createdAt)}</div>
+            </div>
+            <div class="list-row-actions">
+              <button class="btn btn-secondary btn-sm" data-action="snippet" data-id="${escapeHtml(f.id)}">Get snippet</button>
+              <a class="btn btn-ghost btn-sm" href="submissions.html?formId=${encodeURIComponent(f.id)}">Submissions</a>
+              <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${escapeHtml(f.id)}">Edit</button>
+              <button class="btn btn-ghost btn-sm" data-action="toggle" data-id="${escapeHtml(f.id)}">${isEnabled ? 'Disable' : 'Enable'}</button>
+              <button class="btn btn-danger btn-sm" data-action="delete" data-id="${escapeHtml(f.id)}">Delete</button>
+            </div>
           </div>
-          <div class="list-row-actions">
-            <button class="btn btn-secondary btn-sm" onclick="showSnippet('${f.id}')">Get snippet</button>
-            <a class="btn btn-ghost btn-sm" href="submissions.html?formId=${f.id}">Submissions</a>
-            <button class="btn btn-ghost btn-sm" onclick="editForm('${f.id}')">Edit</button>
-            <button class="btn btn-ghost btn-sm" onclick="toggleForm('${f.id}', ${!f.enabled})">${f.enabled ? 'Disable' : 'Enable'}</button>
-            <button class="btn btn-danger btn-sm" onclick="deleteForm('${f.id}', '${escapeHtml(f.name).replace(/'/g, "\\'")}')">Delete</button>
-          </div>
-        </div>
-      `).join('');
+        `;
+      }).join('');
     } catch (err) {
       wrap.innerHTML = `<div class="empty-state"><h3>Couldn't load forms</h3><p>${escapeHtml(err.message)}</p></div>`;
     }

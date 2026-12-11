@@ -7,7 +7,19 @@
 (function () {
   'use strict';
 
-  var API_BASE = 'https://mainhandles.onrender.com';
+  var currentScript = document.currentScript;
+  var API_BASE = (function () {
+    try {
+      if (currentScript && currentScript.src) {
+        return new URL(currentScript.src).origin;
+      }
+      var fallbackScript = document.querySelector('script[src*="/forms.js"]');
+      if (fallbackScript && fallbackScript.src) {
+        return new URL(fallbackScript.src, window.location.href).origin;
+      }
+    } catch (e) {}
+    return 'https://mainhandles.onrender.com';
+  })();
   var formConfigCache = {};
 
   function qsa(selector, root) {

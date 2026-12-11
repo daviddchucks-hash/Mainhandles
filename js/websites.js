@@ -17,6 +17,7 @@
   const saveBtn = document.getElementById('saveWebsiteBtn');
 
   let formsCountByWebsite = {};
+  let websitesById = {};
 
   function openModal(mode, website) {
     modalError.classList.remove('is-visible');
@@ -42,7 +43,7 @@
   document.getElementById('cancelModalBtn').addEventListener('click', closeModal);
   modal.addEventListener('click', (e) => { if (e.target === modal) closeModal(); });
 
-  saveBtn.addEventListener('click', async () => {
+  async function saveWebsite() {
     modalError.classList.remove('is-visible');
     const name = nameInput.value.trim();
     const url = urlInput.value.trim();
@@ -71,6 +72,12 @@
       saveBtn.disabled = false;
       saveBtn.textContent = 'Save website';
     }
+  }
+
+  saveBtn.addEventListener('click', saveWebsite);
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    saveWebsite();
   });
 
   async function deleteWebsite(id, name) {
@@ -89,9 +96,25 @@
   };
   window.deleteWebsiteHandler = deleteWebsite;
 
+  wrap.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const action = btn.getAttribute('data-action');
+    if (action === 'open-create') {
+      document.getElementById('openCreateBtn').click();
+      return;
+    }
+    const id = btn.getAttribute('data-id');
+    const site = websitesById[id];
+    if (!site) return;
+    if (action === 'edit') editWebsite(id);
+    else if (action === 'delete') deleteWebsite(id, site.name);
+  });
+
   async function loadWebsites() {
     try {
       const [{ websites }, { forms }] = await Promise.all([Api.listWebsites(), Api.listForms()]);
+      websitesById = Object.fromEntries(websites.map((w) => [w.id, w]));
       formsCountByWebsite = {};
       forms.forEach((f) => {
         formsCountByWebsite[f.websiteId] = (formsCountByWebsite[f.websiteId] || 0) + 1;
@@ -103,7 +126,7 @@
             <div class="icon">◧</div>
             <h3>No websites yet</h3>
             <p>Add your first website to start creating forms for it.</p>
-            <button class="btn btn-primary" onclick="document.getElementById('openCreateBtn').click()">+ Add website</button>
+            <button class="btn btn-primary" data-action="open-create">+ Add website</button>
           </div>`;
         return;
       }
@@ -115,9 +138,9 @@
             <div class="meta">${escapeHtml(w.url)} · ${formsCountByWebsite[w.id] || 0} form${(formsCountByWebsite[w.id] || 0) === 1 ? '' : 's'} · added ${timeAgo(w.createdAt)}</div>
           </div>
           <div class="list-row-actions">
-            <a class="btn btn-secondary btn-sm" href="forms.html?websiteId=${w.id}">View forms</a>
-            <button class="btn btn-ghost btn-sm" onclick="editWebsite('${w.id}')">Edit</button>
-            <button class="btn btn-danger btn-sm" onclick="deleteWebsiteHandler('${w.id}', '${escapeHtml(w.name).replace(/'/g, "\\'")}')">Delete</button>
+            <a class="btn btn-secondary btn-sm" href="forms.html?websiteId=${encodeURIComponent(w.id)}">View forms</a>
+            <button class="btn btn-ghost btn-sm" data-action="edit" data-id="${escapeHtml(w.id)}">Edit</button>
+            <button class="btn btn-danger btn-sm" data-action="delete" data-id="${escapeHtml(w.id)}">Delete</button>
           </div>
         </div>
       `).join('');

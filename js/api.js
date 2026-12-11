@@ -3,7 +3,11 @@
  * from this constant instead of hardcoding the backend URL, so the whole
  * site can be re-pointed at a different backend by editing one line.
  */
-const API_BASE_URL = 'https://mainhandles.onrender.com';
+const API_BASE_URL = (
+  window.location.hostname === 'localhost' ||
+  window.location.hostname === '127.0.0.1' ||
+  window.location.hostname.endsWith('.run.app')
+) ? '' : 'https://mainhandles.onrender.com';
 
 const TOKEN_KEY = 'handles_token';
 const USER_KEY = 'handles_user';
@@ -53,6 +57,7 @@ async function apiRequest(path, { method = 'GET', body, auth = true } = {}) {
     response = await fetch(`${API_BASE_URL}${path}`, {
       method,
       headers,
+      cache: 'no-store',
       body: body !== undefined ? JSON.stringify(body) : undefined
     });
   } catch (err) {

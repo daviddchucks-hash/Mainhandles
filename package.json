@@ -3,8 +3,11 @@
   "private": true,
   "version": "1.0.0",
   "scripts": {
-    "postinstall": "cd handles-backend && npm install --no-audit --no-fund",
-    "start": "cd handles-backend && npm run start",
-    "test": "cd handles-backend && npm test"
+    "postinstall": "npm --prefix handles-backend install --no-audit --no-fund",
+    "dev": "node server.js",
+    "build": "node --check handles-backend/server.js",
+    "lint": "node --check handles-backend/server.js",
+    "start": "node server.js",
+    "test": "npm --prefix handles-backend test"
   }
 }

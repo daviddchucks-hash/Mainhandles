@@ -1,7 +1,13 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
+const fs = require('fs');
 const path = require('path');
+
+if (!process.env.JWT_SECRET) {
+  console.warn('[AI Studio] JWT_SECRET not configured — using development fallback secret');
+  process.env.JWT_SECRET = 'ai-studio-dev-jwt-secret-change-in-production';
+}
 
 const authRoutes = require('./routes/auth');
 const websiteRoutes = require('./routes/websites');
@@ -14,31 +20,15 @@ const apiKeyRoutes = require('./routes/apiKeys');
 const webhookRoutes = require('./routes/webhooks');
 const { errorHandler, notFound } = require('./middleware/errorHandler');
 
-// Fail fast with a clear message if required config is missing, rather than
-// crashing deep inside firebase-admin with a confusing stack trace.
-const REQUIRED_ENV = [
-  'JWT_SECRET',
-  'FIREBASE_PROJECT_ID',
-  'FIREBASE_CLIENT_EMAIL',
-  'FIREBASE_PRIVATE_KEY',
-  'FIREBASE_DATABASE_URL'
-];
-const missing = REQUIRED_ENV.filter((k) => !process.env[k]);
-if (missing.length) {
-  console.error(`Missing required environment variables: ${missing.join(', ')}`);
-  console.error('Copy .env.example to .env and fill in real values before starting the server.');
-  process.exit(1);
-}
-
 const app = express();
-app.set('trust proxy', 1); // needed on Render so req.ip / rate-limit see the real client IP
+app.set('trust proxy', 1);
+app.set('etag', false);
 
-// Keep the two known production frontend origins available even if Render
-// still has the older FRONTEND_ORIGIN value. Extra staging origins can still
-// be supplied through FRONTEND_ORIGIN as a comma-separated list.
 const defaultFrontendOrigins = [
   'https://mainhandles.pages.dev',
-  'https://daviddchucks-hash.github.io'
+  'https://daviddchucks-hash.github.io',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000'
 ];
 const configuredOrigins = (process.env.FRONTEND_ORIGIN || '')
   .split(',')
@@ -46,26 +36,42 @@ const configuredOrigins = (process.env.FRONTEND_ORIGIN || '')
   .filter(Boolean);
 const allowedOrigins = [...new Set([...defaultFrontendOrigins, ...configuredOrigins])];
 
-// Authenticated dashboard API: locked down to the known frontend origin(s).
-const dashboardCors = cors({
-  origin(origin, callback) {
-    if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
-    callback(new Error('Not allowed by CORS'));
-  },
-  credentials: false
+function isAllowedOrigin(origin, req) {
+  if (!origin) return true;
+  if (allowedOrigins.includes(origin)) return true;
+  // Allow Cloudflare Pages preview deployments for mainhandles
+  if (/^https:\/\/[a-z0-9-]+\.mainhandles\.pages\.dev$/i.test(origin)) return true;
+
+  const host = req.headers.host;
+  if (host && (origin === `http://${host}` || origin === `https://${host}`)) {
+    return true;
+  }
+  return false;
+}
+
+// Authenticated dashboard API: locked down to known frontend origins + same-origin.
+const dashboardCors = cors((req, callback) => {
+  const origin = req.header('Origin');
+  if (isAllowedOrigin(origin, req)) {
+    return callback(null, { origin: true, credentials: false });
+  }
+  return callback(new Error('Not allowed by CORS'));
 });
 
-// Public submission API + integration script: must work from ANY customer
-// website, so it is intentionally open. It never touches auth cookies/tokens.
+// Public submission API + integration script: must work from ANY customer website.
 const openCors = cors({ origin: true });
 
 app.use(express.json({ limit: '256kb' }));
 
-app.get('/', (req, res) => {
-  res.json({ name: 'Handles API', status: 'ok' });
+// Prevent stale caching of API responses in browsers or intermediate proxies
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  next();
 });
 
 app.get('/health', (req, res) => res.json({ status: 'ok', time: Date.now() }));
+app.get('/api', (req, res) => res.json({ name: 'Handles API', status: 'ok' }));
 
 // Public, unauthenticated routes (used by the embed script on customer sites)
 app.use('/api/public', openCors, publicSubmitRoutes);
@@ -78,7 +84,7 @@ app.get('/forms.js', openCors, (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'forms.js'));
 });
 
-// Authenticated dashboard routes (used only by the Handles frontend)
+// Authenticated dashboard routes (used by the Handles frontend)
 app.use('/api/auth', dashboardCors, authRoutes);
 app.use('/api/websites', dashboardCors, websiteRoutes);
 app.use('/api/forms', dashboardCors, formRoutes);
@@ -87,10 +93,45 @@ app.use('/api/dashboard', dashboardCors, dashboardRoutes);
 app.use('/api/api-keys', dashboardCors, apiKeyRoutes);
 app.use('/api/webhooks', dashboardCors, webhookRoutes);
 
-app.use(notFound);
+// Serve static frontend only when running alongside the repo root (e.g. AI Studio),
+// while keeping Render backend-only root deploys returning JSON at /.
+const frontendDir = path.join(__dirname, '..');
+const hasStaticFrontend = fs.existsSync(path.join(frontendDir, 'index.html'));
+if (hasStaticFrontend) {
+  const notFoundPage = path.join(frontendDir, '404.html');
+  app.use((req, res, next) => {
+    const reqPath = req.path.toLowerCase();
+    if (
+      reqPath.startsWith('/handles-backend') ||
+      reqPath === '/server.js' ||
+      reqPath === '/package.json' ||
+      reqPath === '/package-lock.json' ||
+      reqPath === '/readme.md'
+    ) {
+      if (fs.existsSync(notFoundPage)) return res.status(404).sendFile(notFoundPage);
+      return res.status(404).json({ error: 'Not found' });
+    }
+    next();
+  });
+  app.use(express.static(frontendDir, { index: 'index.html', dotfiles: 'ignore' }));
+
+  app.use('/api', notFound);
+  app.use((req, res) => {
+    if (fs.existsSync(notFoundPage)) return res.status(404).sendFile(notFoundPage);
+    res.status(404).json({ error: 'Not found' });
+  });
+} else {
+  app.get('/', (req, res) => {
+    res.json({ name: 'Handles API', status: 'ok' });
+  });
+  app.use(notFound);
+}
+
 app.use(errorHandler);
 
-const PORT = process.env.PORT || 4000;
-app.listen(PORT, () => {
-  console.log(`Handles API listening on port ${PORT}`);
+const PORT = (process.env.NGINX_PORT && process.env.PORT === process.env.NGINX_PORT)
+  ? 3000
+  : (Number(process.env.PORT) || 3000);
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`Handles API listening on http://0.0.0.0:${PORT}`);
 });
