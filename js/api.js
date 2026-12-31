@@ -40,33 +40,76 @@ const Auth = {
   }
 };
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isAuthOrLandingPath(pathname) {
+  const clean = String(pathname || '').toLowerCase().replace(/\/+$/, '');
+  return (
+    clean === '' ||
+    clean === '/index' ||
+    clean === '/index.html' ||
+    clean === '/login' ||
+    clean === '/login.html' ||
+    clean === '/register' ||
+    clean === '/register.html'
+  );
+}
+
 /**
  * Wrapper around fetch() that attaches the auth token, parses JSON, and
  * throws a normal Error with a readable message on failure so callers can
  * just try/catch.
  */
 async function apiRequest(path, { method = 'GET', body, auth = true } = {}) {
-  const headers = { 'Content-Type': 'application/json' };
+  const headers = {};
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
   if (auth) {
     const token = Auth.getToken();
     if (token) headers['Authorization'] = `Bearer ${token}`;
   }
 
   const upperMethod = String(method).toUpperCase();
-  const requestPath = upperMethod === 'GET'
-    ? `${path}${path.includes('?') ? '&' : '?'}_t=${Date.now()}`
-    : path;
+  const isRetryableMethod = upperMethod === 'GET' || upperMethod === 'HEAD';
+  const maxAttempts = isRetryableMethod ? 3 : 1;
 
   let response;
-  try {
-    response = await fetch(`${API_BASE_URL}${requestPath}`, {
-      method: upperMethod,
-      headers,
-      cache: 'no-store',
-      body: body !== undefined ? JSON.stringify(body) : undefined
-    });
-  } catch (err) {
-    throw new Error('Could not reach the server. Please check your connection and try again.');
+  let lastNetworkError = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const requestPath = upperMethod === 'GET'
+      ? `${path}${path.includes('?') ? '&' : '?'}_t=${Date.now()}`
+      : path;
+
+    try {
+      response = await fetch(`${API_BASE_URL}${requestPath}`, {
+        method: upperMethod,
+        headers,
+        cache: 'no-store',
+        body: body !== undefined ? JSON.stringify(body) : undefined
+      });
+      lastNetworkError = null;
+
+      // Render free-tier wake-up or brief redeploy restart can return 502/503/504.
+      if (isRetryableMethod && (response.status === 502 || response.status === 503 || response.status === 504) && attempt < maxAttempts) {
+        await sleep(attempt * 1200);
+        continue;
+      }
+      break;
+    } catch (err) {
+      lastNetworkError = err;
+      if (attempt < maxAttempts) {
+        await sleep(attempt * 1200);
+        continue;
+      }
+    }
+  }
+
+  if (lastNetworkError || !response) {
+    const target = API_BASE_URL || 'the backend server';
+    throw new Error(`Could not reach ${target}. If the Render backend is waking up or redeploying, please wait a few seconds and try again.`);
   }
 
   let data = {};
@@ -78,12 +121,15 @@ async function apiRequest(path, { method = 'GET', body, auth = true } = {}) {
 
   if (response.status === 401 && auth) {
     Auth.clearSession();
-    if (!location.pathname.endsWith('login.html') && !location.pathname.endsWith('register.html') && !location.pathname.endsWith('index.html') && location.pathname !== '/') {
+    if (!isAuthOrLandingPath(location.pathname)) {
       window.location.href = 'login.html';
     }
   }
 
   if (!response.ok) {
+    if (response.status === 502 || response.status === 503 || response.status === 504) {
+      throw new Error('The backend server is temporarily unavailable or waking up. Please try again in a few seconds.');
+    }
     throw new Error(data.error || `Request failed (${response.status}).`);
   }
 

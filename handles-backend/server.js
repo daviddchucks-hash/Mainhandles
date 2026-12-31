@@ -24,6 +24,10 @@ const app = express();
 app.set('trust proxy', 1);
 app.set('etag', false);
 
+function normalizeOrigin(value) {
+  return String(value || '').trim().replace(/\/+$/, '').toLowerCase();
+}
+
 const defaultFrontendOrigins = [
   'https://mainhandles.pages.dev',
   'https://daviddchucks-hash.github.io',
@@ -32,19 +36,23 @@ const defaultFrontendOrigins = [
 ];
 const configuredOrigins = (process.env.FRONTEND_ORIGIN || '')
   .split(',')
-  .map((o) => o.trim())
+  .map(normalizeOrigin)
   .filter(Boolean);
-const allowedOrigins = [...new Set([...defaultFrontendOrigins, ...configuredOrigins])];
+const allowedOrigins = [...new Set([...defaultFrontendOrigins.map(normalizeOrigin), ...configuredOrigins])];
 
 function isAllowedOrigin(origin, req) {
   if (!origin) return true;
-  if (allowedOrigins.includes(origin)) return true;
+  const normalized = normalizeOrigin(origin);
+  if (allowedOrigins.includes(normalized)) return true;
   // Allow Cloudflare Pages preview deployments for mainhandles
-  if (/^https:\/\/[a-z0-9-]+\.mainhandles\.pages\.dev$/i.test(origin)) return true;
+  if (/^https:\/\/[a-z0-9-]+\.mainhandles\.pages\.dev$/i.test(normalized)) return true;
 
   const host = req.headers.host;
-  if (host && (origin === `http://${host}` || origin === `https://${host}`)) {
-    return true;
+  if (host) {
+    const lowerHost = String(host).toLowerCase();
+    if (normalized === `http://${lowerHost}` || normalized === `https://${lowerHost}`) {
+      return true;
+    }
   }
   return false;
 }
@@ -53,9 +61,16 @@ function isAllowedOrigin(origin, req) {
 const dashboardCors = cors((req, callback) => {
   const origin = req.header('Origin');
   if (isAllowedOrigin(origin, req)) {
-    return callback(null, { origin: true, credentials: false });
+    return callback(null, {
+      origin: true,
+      credentials: false,
+      methods: ['GET', 'HEAD', 'PUT', 'PATCH', 'POST', 'DELETE', 'OPTIONS'],
+      allowedHeaders: ['Authorization', 'Content-Type']
+    });
   }
-  return callback(new Error('Not allowed by CORS'));
+  const err = new Error('Not allowed by CORS');
+  err.status = 403;
+  return callback(err);
 });
 
 // Public submission API + integration script: must work from ANY customer website.

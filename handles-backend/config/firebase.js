@@ -5,37 +5,46 @@ const crypto = require('crypto');
 // Otherwise, fall back to an in-memory Realtime Database mock so the app
 // boots and works locally without external database credentials.
 
+function normalizeEnvValue(value) {
+  return String(value || '').trim().replace(/^["']|["']$/g, '');
+}
+
+function getDatabaseUrl() {
+  return normalizeEnvValue(process.env.FIREBASE_DATABASE_URL);
+}
+
 function loadServiceAccount() {
   if (process.env.FIREBASE_SERVICE_ACCOUNT) {
     try {
       const obj = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
+      const rawKey = normalizeEnvValue(obj.private_key || obj.privateKey);
       return {
-        projectId: obj.project_id || obj.projectId,
-        clientEmail: obj.client_email || obj.clientEmail,
-        privateKey: obj.private_key || obj.privateKey
+        projectId: normalizeEnvValue(obj.project_id || obj.projectId),
+        clientEmail: normalizeEnvValue(obj.client_email || obj.clientEmail),
+        privateKey: rawKey.replace(/\\n/g, '\n')
       };
     } catch (err) {
       // fallthrough to individual env vars
     }
   }
 
-  const rawKey = (process.env.FIREBASE_PRIVATE_KEY || '').trim().replace(/^["']|["']$/g, '');
+  const rawKey = normalizeEnvValue(process.env.FIREBASE_PRIVATE_KEY);
   const privateKey = rawKey.replace(/\\n/g, '\n');
   return {
-    projectId: process.env.FIREBASE_PROJECT_ID,
-    clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
+    projectId: normalizeEnvValue(process.env.FIREBASE_PROJECT_ID),
+    clientEmail: normalizeEnvValue(process.env.FIREBASE_CLIENT_EMAIL),
     privateKey
   };
 }
 
-function hasFirebaseConfig(serviceAccount) {
+function hasFirebaseConfig(serviceAccount, databaseUrl) {
   return Boolean(
     serviceAccount &&
     serviceAccount.projectId &&
     serviceAccount.clientEmail &&
     serviceAccount.privateKey &&
     serviceAccount.privateKey.includes('-----BEGIN') &&
-    process.env.FIREBASE_DATABASE_URL
+    databaseUrl
   );
 }
 
@@ -202,8 +211,10 @@ function createInMemoryDatabase() {
 
 let db;
 const serviceAccount = loadServiceAccount();
+const databaseUrl = getDatabaseUrl();
+const isRenderProduction = process.env.RENDER === 'true';
 
-if (hasFirebaseConfig(serviceAccount)) {
+if (hasFirebaseConfig(serviceAccount, databaseUrl)) {
   try {
     if (!admin.apps.length) {
       admin.initializeApp({
@@ -212,16 +223,21 @@ if (hasFirebaseConfig(serviceAccount)) {
           clientEmail: serviceAccount.clientEmail,
           privateKey: serviceAccount.privateKey
         }),
-        databaseURL: process.env.FIREBASE_DATABASE_URL
+        databaseURL: databaseUrl
       });
     }
     db = admin.database();
   } catch (err) {
-    console.warn(`[AI Studio] Firebase initialization failed (${err.message}) — falling back to in-memory database mock`);
+    if (isRenderProduction) {
+      throw new Error(`Firebase initialization failed on Render: ${err.message}`);
+    }
+    console.warn(`[Local Preview] Firebase initialization failed (${err.message}) — falling back to in-memory database mock`);
     db = createInMemoryDatabase();
   }
+} else if (isRenderProduction) {
+  throw new Error('Firebase credentials are missing or invalid in the Render environment.');
 } else {
-  console.warn('[AI Studio] Firebase credentials not configured — using in-memory database mock');
+  console.warn('[Local Preview] Firebase credentials not set locally — using in-memory database mock');
   db = createInMemoryDatabase();
 }
 
