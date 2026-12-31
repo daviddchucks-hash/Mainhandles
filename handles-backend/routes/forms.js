@@ -11,11 +11,36 @@ router.use(requireAuth);
 const FIELD_TYPES = new Set(['text', 'email', 'tel', 'number', 'date', 'time', 'textarea', 'select', 'checkbox']);
 
 function serializeForm(id, form) {
+  const safe = form && typeof form === 'object' ? form : {};
   return {
-    id,
-    ...form,
-    fields: getConfiguredFields(form && form.fields)
+    ...safe,
+    id: String(id),
+    name: typeof safe.name === 'string' ? safe.name : 'Untitled form',
+    websiteId: typeof safe.websiteId === 'string' ? safe.websiteId : '',
+    enabled: safe.enabled !== false,
+    createdAt: Number(safe.createdAt) || 0,
+    fields: getConfiguredFields(safe.fields)
   };
+}
+
+function readSnapshotRecords(snap) {
+  const records = new Map();
+  if (snap && typeof snap.forEach === 'function') {
+    snap.forEach((child) => {
+      if (child && child.key !== null && child.key !== undefined) {
+        records.set(String(child.key), child.val());
+      }
+    });
+  }
+  const raw = snap && typeof snap.val === 'function' ? snap.val() : null;
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [key, value] of Object.entries(raw)) {
+      if (value !== null && value !== undefined && !records.has(key)) {
+        records.set(key, value);
+      }
+    }
+  }
+  return Array.from(records.entries());
 }
 
 function validateFields(fields) {
@@ -75,11 +100,11 @@ router.get('/', async (req, res, next) => {
   try {
     const { websiteId } = req.query;
     const snap = await db.ref('forms').orderByChild('userId').equalTo(req.userId).get();
-    let forms = [];
-    snap.forEach((child) => forms.push(serializeForm(child.key, child.val())));
+    let forms = readSnapshotRecords(snap)
+      .map(([id, value]) => serializeForm(id, value));
     if (websiteId) forms = forms.filter((f) => f.websiteId === websiteId);
-    forms.sort((a, b) => (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0));
-    res.json({ forms });
+    forms.sort((a, b) => b.createdAt - a.createdAt);
+    res.json({ forms, count: forms.length });
   } catch (err) {
     next(err);
   }
@@ -110,7 +135,7 @@ router.post('/', async (req, res, next) => {
       createdAt: Date.now()
     };
     await db.ref(`forms/${id}`).set(form);
-    res.status(201).json({ form: { id, ...form } });
+    res.status(201).json({ form: serializeForm(id, form) });
   } catch (err) {
     next(err);
   }

@@ -44,8 +44,19 @@ function escapeHtml(str) {
   return div.innerHTML;
 }
 
+function escapeAttr(str) {
+  return String(str === undefined || str === null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 function timeAgo(timestamp) {
-  const seconds = Math.floor((Date.now() - timestamp) / 1000);
+  const numeric = Number(timestamp);
+  if (!Number.isFinite(numeric) || numeric <= 0) return 'recently';
+  const seconds = Math.max(0, Math.floor((Date.now() - numeric) / 1000));
   const units = [
     ['year', 31536000], ['month', 2592000], ['day', 86400],
     ['hour', 3600], ['minute', 60]

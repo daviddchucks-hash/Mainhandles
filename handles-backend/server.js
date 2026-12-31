@@ -67,6 +67,9 @@ app.use(express.json({ limit: '256kb' }));
 app.use('/api', (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+  res.setHeader('CDN-Cache-Control', 'no-store');
+  res.setHeader('Surrogate-Control', 'no-store');
   next();
 });
 
@@ -113,7 +116,7 @@ if (hasStaticFrontend) {
     }
     next();
   });
-  app.use(express.static(frontendDir, { index: 'index.html', dotfiles: 'ignore' }));
+  app.use(express.static(frontendDir, { index: 'index.html', extensions: ['html'], dotfiles: 'ignore' }));
 
   app.use('/api', notFound);
   app.use((req, res) => {

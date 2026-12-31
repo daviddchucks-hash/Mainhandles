@@ -52,10 +52,15 @@ async function apiRequest(path, { method = 'GET', body, auth = true } = {}) {
     if (token) headers['Authorization'] = `Bearer ${token}`;
   }
 
+  const upperMethod = String(method).toUpperCase();
+  const requestPath = upperMethod === 'GET'
+    ? `${path}${path.includes('?') ? '&' : '?'}_t=${Date.now()}`
+    : path;
+
   let response;
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
-      method,
+    response = await fetch(`${API_BASE_URL}${requestPath}`, {
+      method: upperMethod,
       headers,
       cache: 'no-store',
       body: body !== undefined ? JSON.stringify(body) : undefined

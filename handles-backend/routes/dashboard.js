@@ -16,11 +16,21 @@ router.get('/', async (req, res, next) => {
       db.ref('submissions').orderByChild('userId').equalTo(userId).get()
     ]);
 
-    let totalWebsites = 0;
-    websitesSnap.forEach(() => { totalWebsites++; });
+    const websiteIds = new Set();
+    websitesSnap.forEach((child) => { if (child && child.key) websiteIds.add(String(child.key)); });
+    const rawWebsites = websitesSnap.val();
+    if (rawWebsites && typeof rawWebsites === 'object' && !Array.isArray(rawWebsites)) {
+      Object.keys(rawWebsites).forEach((k) => { if (rawWebsites[k] != null) websiteIds.add(k); });
+    }
+    const totalWebsites = websiteIds.size;
 
-    let totalForms = 0;
-    formsSnap.forEach(() => { totalForms++; });
+    const formIds = new Set();
+    formsSnap.forEach((child) => { if (child && child.key) formIds.add(String(child.key)); });
+    const rawForms = formsSnap.val();
+    if (rawForms && typeof rawForms === 'object' && !Array.isArray(rawForms)) {
+      Object.keys(rawForms).forEach((k) => { if (rawForms[k] != null) formIds.add(k); });
+    }
+    const totalForms = formIds.size;
 
     const submissions = [];
     submissionsSnap.forEach((child) => submissions.push({ id: child.key, ...child.val() }));
